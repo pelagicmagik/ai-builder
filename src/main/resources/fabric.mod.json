@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "aibuilder",
+  "version": "1.0.0",
+  "name": "AI Builder",
+  "description": "Type !build followed by what you want, and an AI builds it.",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["com.aibuilder.AiBuilderMod"],
+    "client": ["com.aibuilder.AiBuilderClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~26.4",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
