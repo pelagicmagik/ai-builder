@@ -3,14 +3,18 @@ package com.aibuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import net.fabricmc.loader.api.FabricLoader;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -30,6 +34,15 @@ public class AiClient {
     private static final Pattern BLOCK = Pattern.compile("(minecraft:)?[a-z0-9_]+(\\[[a-z0-9_=,]+])?");
 
     private static final Pattern OBJECT = Pattern.compile("\\{[^{}]*}");
+
+    private static final String FORMAT = """
+            {"type":"json_schema","json_schema":{"name":"plan","strict":true,"schema":{
+              "type":"object","required":["boxes"],"properties":{"boxes":{"type":"array","items":{
+                "type":"object","required":["x1","y1","z1","x2","y2","z2","block"],"properties":{
+                  "x1":{"type":"integer"},"y1":{"type":"integer"},"z1":{"type":"integer"},
+                  "x2":{"type":"integer"},"y2":{"type":"integer"},"z2":{"type":"integer"},
+                  "block":{"type":"string"}}}}}}}}
+            """;
 
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10)).build();
@@ -54,6 +67,11 @@ public class AiClient {
         JsonObject body = new JsonObject();
         body.addProperty("model", config.model);
         body.add("messages", messages);
+        if (config.url.contains(":11434")) {
+            // Ollama can be held to an exact reply format, and told not to spend time "thinking".
+            body.add("response_format", JsonParser.parseString(FORMAT).getAsJsonObject());
+            body.addProperty("reasoning_effort", "none");
+        }
 
         HttpRequest.Builder http = HttpRequest.newBuilder(URI.create(config.url))
                 .timeout(Duration.ofMinutes(5))
@@ -72,6 +90,12 @@ public class AiClient {
             String reply = JsonParser.parseString(response.body()).getAsJsonObject()
                     .getAsJsonArray("choices").get(0).getAsJsonObject()
                     .getAsJsonObject("message").get("content").getAsString();
+            // Keep the last reply, so a failed build can be looked into.
+            try {
+                Files.writeString(FabricLoader.getInstance().getConfigDir().resolve("aibuilder-last-reply.txt"), reply);
+            } catch (IOException e) {
+                // Not needed for building.
+            }
             return parse(reply);
         });
     }
@@ -88,7 +112,8 @@ public class AiClient {
             String block;
             try {
                 o = JsonParser.parseString(found.group()).getAsJsonObject();
-                block = o.get("block").getAsString();
+                // "Oak Planks" is meant to be oak_planks.
+                block = o.get("block").getAsString().trim().toLowerCase(Locale.ROOT).replace(' ', '_');
                 for (String key : new String[] {"x1", "y1", "z1", "x2", "y2", "z2"}) o.get(key).getAsInt();
             } catch (RuntimeException e) {
                 continue;
