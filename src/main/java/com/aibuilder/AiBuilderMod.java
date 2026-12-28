@@ -1,6 +1,8 @@
 package com.aibuilder;
 
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
@@ -10,6 +12,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.state.BlockState;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,10 +25,18 @@ public class AiBuilderMod implements ModInitializer {
     private record Undo(ServerLevel level, Map<BlockPos, BlockState> blocks) {}
 
     private final Map<UUID, Undo> undos = new HashMap<>();
-    private final Map<UUID, Boolean> busy = new HashMap<>();
+    /** Players waiting for the AI, with the time their request started. */
+    private final Map<UUID, Long> busy = new HashMap<>();
+    private int ticks;
 
     @Override
     public void onInitialize() {
+        // Refresh the progress bars about once a second.
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            if (++ticks % 20 != 0) return;
+            busy.forEach((id, start) -> updateBar(server, id, start));
+        });
+
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, player, params) -> {
             String text = message.signedContent().trim();
             if (text.equalsIgnoreCase("!undo")) {
@@ -71,21 +83,89 @@ public class AiBuilderMod implements ModInitializer {
 
         try {
             Config config = Config.load();
-            busy.put(id, true);
+            long start = System.currentTimeMillis();
+            showBar(server, player);
+            busy.put(id, start);
+            updateBar(server, id, start);
             say(player, "Designing: " + request + " (this can take a few minutes)");
             AiClient.plan(config, request, side[facing]).whenComplete((boxes, error) -> server.execute(() -> {
                 busy.remove(id);
+                command(server, "bossbar remove " + barId(id));
                 if (error != null) {
                     Throwable cause = error instanceof CompletionException ? error.getCause() : error;
                     say(player, "Failed: " + (cause.getMessage() != null ? cause.getMessage()
                             : "cannot reach the AI. Is it running?"));
                 } else {
+                    saveTime((System.currentTimeMillis() - start) / 1000);
                     place(player, level, origin, boxes);
                 }
             }));
         } catch (Exception e) {
             busy.remove(id);
             say(player, "Failed: " + e.getMessage());
+        }
+    }
+
+    private static String barId(UUID id) {
+        return "aibuilder:p" + id.toString().replace("-", "");
+    }
+
+    private static void command(MinecraftServer server, String command) {
+        server.getCommands().performPrefixedCommand(
+                server.createCommandSourceStack().withSuppressedOutput(), command);
+    }
+
+    private void showBar(MinecraftServer server, ServerPlayer player) {
+        String bar = barId(player.getUUID());
+        command(server, "bossbar remove " + bar); // one may be left over if the game closed mid-build
+        command(server, "bossbar add " + bar + " \"AI Builder\"");
+        command(server, "bossbar set " + bar + " color green");
+        command(server, "bossbar set " + bar + " players " + player.getName().getString());
+    }
+
+    private void updateBar(MinecraftServer server, UUID id, long start) {
+        long passed = (System.currentTimeMillis() - start) / 1000;
+        long usual = usualTime();
+        String text;
+        long percent;
+        if (usual <= 0) {
+            // Nothing to go on yet: the bar counts towards the 5 minute limit.
+            text = "Designing: " + clock(passed) + " so far (first build, timing your PC)";
+            percent = passed * 100 / 300;
+        } else if (passed < usual) {
+            text = "Designing: about " + clock(usual - passed) + " left of " + clock(usual);
+            percent = passed * 100 / usual;
+        } else {
+            text = "Designing: taking longer than usual (" + clock(passed) + ")";
+            percent = 99;
+        }
+        command(server, "bossbar set " + barId(id) + " name \"" + text + "\"");
+        command(server, "bossbar set " + barId(id) + " value " + Math.min(99, percent));
+    }
+
+    private static String clock(long seconds) {
+        return String.format("%d:%02d", seconds / 60, seconds % 60);
+    }
+
+    private static Path timeFile() {
+        return FabricLoader.getInstance().getConfigDir().resolve("aibuilder-time.txt");
+    }
+
+    /** How many seconds a design usually takes on this computer, or 0 if not known yet. */
+    private static long usualTime() {
+        try {
+            return Long.parseLong(Files.readString(timeFile()).trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static void saveTime(long seconds) {
+        long usual = usualTime();
+        try {
+            Files.writeString(timeFile(), Long.toString(usual <= 0 ? seconds : (usual + seconds) / 2));
+        } catch (Exception e) {
+            // Only the estimate is lost, so the build carries on.
         }
     }
 
