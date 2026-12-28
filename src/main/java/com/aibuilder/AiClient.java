@@ -1,7 +1,6 @@
 package com.aibuilder;
 
 import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -13,6 +12,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Asks any OpenAI-compatible chat API for a building plan and checks the answer. */
@@ -28,6 +28,8 @@ public class AiClient {
     private static final int MAX_BLOCKS = 100_000;
     // Strict on purpose: the block name goes into a command, so nothing else may sneak in.
     private static final Pattern BLOCK = Pattern.compile("(minecraft:)?[a-z0-9_]+(\\[[a-z0-9_=,]+])?");
+
+    private static final Pattern OBJECT = Pattern.compile("\\{[^{}]*}");
 
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10)).build();
@@ -76,16 +78,21 @@ public class AiClient {
 
     static List<Box> parse(String reply) {
         String text = reply.replaceAll("(?s)<think>.*?</think>", "");
-        int start = text.indexOf('{');
-        int end = text.lastIndexOf('}');
-        if (start < 0 || end < start) throw new IllegalStateException("The AI did not send a plan. Try again.");
 
         List<Box> boxes = new ArrayList<>();
         long total = 0;
-        JsonObject plan = JsonParser.parseString(text.substring(start, end + 1)).getAsJsonObject();
-        for (JsonElement element : plan.getAsJsonArray("boxes")) {
-            JsonObject o = element.getAsJsonObject();
-            String block = o.get("block").getAsString();
+        // Read the boxes one at a time, so one typo does not spoil the whole plan.
+        Matcher found = OBJECT.matcher(text);
+        while (found.find()) {
+            JsonObject o;
+            String block;
+            try {
+                o = JsonParser.parseString(found.group()).getAsJsonObject();
+                block = o.get("block").getAsString();
+                for (String key : new String[] {"x1", "y1", "z1", "x2", "y2", "z2"}) o.get(key).getAsInt();
+            } catch (RuntimeException e) {
+                continue;
+            }
             if (!BLOCK.matcher(block).matches()) continue;
             int x1 = clamp(o, "x1", -16, 16), x2 = clamp(o, "x2", -16, 16);
             int y1 = clamp(o, "y1", 0, 32), y2 = clamp(o, "y2", 0, 32);
@@ -96,7 +103,7 @@ public class AiClient {
             if (boxes.size() >= MAX_BOXES || total > MAX_BLOCKS) break;
             boxes.add(box);
         }
-        if (boxes.isEmpty()) throw new IllegalStateException("The AI's plan was empty. Try again.");
+        if (boxes.isEmpty()) throw new IllegalStateException("The AI did not send a usable plan. Try again.");
         return boxes;
     }
 
